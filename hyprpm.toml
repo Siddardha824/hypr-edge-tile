@@ -3,7 +3,7 @@ name = "hypr-edge-tile"
 authors = ["bsr"]
 
 [edge-tile]
-description = "Drag floating windows to screen edges to tile, or tiled windows to top-center to float"
+description = "Zone-aware edgetile layout + edge drag-to-tile, top-center float, and visual settings GUI"
 authors = ["bsr"]
 output = "edge-tile.so"
 build = ["make all"]
