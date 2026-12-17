@@ -73,6 +73,7 @@ def config_path() -> Path:
 
 def default_config() -> dict[str, Any]:
     return {
+        "auto_activate_layout": True,
         "active_layout": "2-Column Split",
         "layouts": {
             "2-Column Split": {
@@ -630,9 +631,12 @@ class EdgeTileSettingsWindow(QMainWindow):
         btn_del_preset.clicked.connect(self._on_delete_preset)
         btn_activate_hl = QPushButton("Use edgetile in Hyprland")
         btn_activate_hl.clicked.connect(self._on_activate_layout)
+        self.hl_layout_badge = QLabel("Hyprland: unknown")
+        self.hl_layout_badge.setStyleSheet("padding: 4px 8px; border-radius: 5px; background: #161b22; color: #8b949e;")
         top_bar.addWidget(btn_new_preset)
         top_bar.addWidget(btn_del_preset)
         top_bar.addWidget(btn_activate_hl)
+        top_bar.addWidget(self.hl_layout_badge)
         vbox.addLayout(top_bar)
 
         # Main Tabs
@@ -688,8 +692,11 @@ class EdgeTileSettingsWindow(QMainWindow):
         self.stack_combo = QComboBox()
         self.stack_combo.addItems(["vertical", "horizontal"])
         self.stack_combo.currentTextChanged.connect(self._on_layout_opts_changed)
+        self.auto_activate_chk = QCheckBox("Auto-activate edgetile on load/reload")
+        self.auto_activate_chk.stateChanged.connect(self._on_layout_opts_changed)
         lform.addRow("Zone Gap (px):", self.gap_spin)
         lform.addRow("Multi-Window Stack:", self.stack_combo)
+        lform.addRow(self.auto_activate_chk)
         right.addWidget(layout_grp)
 
         zone_grp = QGroupBox("Selected Zone")
@@ -913,6 +920,7 @@ class EdgeTileSettingsWindow(QMainWindow):
                 self.preset_combo.setCurrentIndex(idx)
 
             cur = self._current_layout_dict()
+            self.auto_activate_chk.setChecked(bool(self.cfg.get("auto_activate_layout", True)))
             self.gap_spin.setValue(int(cur.get("gap", 8)))
             self.stack_combo.setCurrentText(cur.get("stack_direction", "vertical"))
             self.layout_canvas.set_layout_data(cur["zones"], int(cur.get("gap", 8)))
@@ -924,6 +932,7 @@ class EdgeTileSettingsWindow(QMainWindow):
             self._sync_global_edge_settings()
             self._on_edge_selected(self.edge_map.selected_key)
             self._refresh_rule_list()
+            self._refresh_hypr_layout_badge()
         finally:
             self._loading_ui = False
 
@@ -975,11 +984,29 @@ class EdgeTileSettingsWindow(QMainWindow):
     def _on_layout_opts_changed(self) -> None:
         if self._loading_ui:
             return
+        self.cfg["auto_activate_layout"] = self.auto_activate_chk.isChecked()
         cur = self._current_layout_dict()
         cur["gap"] = self.gap_spin.value()
         cur["stack_direction"] = self.stack_combo.currentText()
         self.layout_canvas.set_layout_data(cur["zones"], cur["gap"])
         self.edge_zone_preview.set_layout_data(cur["zones"], cur["gap"])
+
+    def _refresh_hypr_layout_badge(self) -> None:
+        ok, out = run_hyprctl(["getoption", "general:layout", "-j"])
+        if ok:
+            try:
+                cur = json.loads(out).get("str", "?")
+                if cur == "edgetile":
+                    self.hl_layout_badge.setText("Hyprland: edgetile ✓")
+                    self.hl_layout_badge.setStyleSheet("padding: 4px 8px; border-radius: 5px; background: #12261e; color: #7ee787; font-weight: bold;")
+                else:
+                    self.hl_layout_badge.setText(f"Hyprland: {cur}")
+                    self.hl_layout_badge.setStyleSheet("padding: 4px 8px; border-radius: 5px; background: #2d1e12; color: #ffa657; font-weight: bold;")
+                return
+            except Exception:
+                pass
+        self.hl_layout_badge.setText("Hyprland: offline")
+        self.hl_layout_badge.setStyleSheet("padding: 4px 8px; border-radius: 5px; background: #161b22; color: #8b949e;")
 
     def _on_zone_fields_changed(self) -> None:
         if self._loading_ui:
@@ -1255,9 +1282,12 @@ class EdgeTileSettingsWindow(QMainWindow):
         self.statusBar().showMessage(f"Reloaded {config_path()}")
 
     def _on_activate_layout(self) -> None:
-        ok, out = run_hyprctl(["keyword", "general:layout", "edgetile"])
+        ok, out = run_hyprctl(["edgetile", "activate"])
+        if not ok:
+            ok, out = run_hyprctl(["keyword", "general:layout", "edgetile"])
+        self._refresh_hypr_layout_badge()
         if ok:
-            self.statusBar().showMessage("Set Hyprland general:layout = edgetile")
+            self.statusBar().showMessage("Activated edgetile layout in Hyprland")
         else:
             QMessageBox.warning(self, "Hyprctl Error", f"Could not set layout:\n{out}")
 
@@ -1269,6 +1299,7 @@ class EdgeTileSettingsWindow(QMainWindow):
             self.statusBar().showMessage(f"Saved {p}")
             return
         ok, out = run_hyprctl(["edgetile", "reload"])
+        self._refresh_hypr_layout_badge()
         if ok:
             self.statusBar().showMessage(f"Saved & applied live ({out})")
         else:

@@ -18,8 +18,9 @@
 namespace EdgeTile {
 
     namespace {
-        std::vector<CEdgeTileAlgorithm*>               g_activeAlgos;
+        std::vector<CEdgeTileAlgorithm*>                g_activeAlgos;
         std::unordered_map<const Layout::ITarget*, int> g_requestedZones;
+        std::unordered_map<uint64_t, Vector2D>          g_savedFloatSizes;
 
         struct SDeferredFloat {
             WP<Layout::ITarget> target;
@@ -38,7 +39,35 @@ namespace EdgeTile {
                 return 0;
             return std::clamp(idx, 0, zoneCount - 1);
         }
+
+        std::optional<uint64_t> stableIdForTarget(const SP<Layout::ITarget>& target) {
+            if (!target)
+                return std::nullopt;
+            if (auto win = target->window())
+                return win->metadata().stableID();
+            return std::nullopt;
+        }
     } // namespace
+
+    void savePreTileFloatSize(const SP<Layout::ITarget>& target, const Vector2D& size) {
+        if (size.x < 80.0 || size.y < 80.0)
+            return;
+        if (auto id = stableIdForTarget(target))
+            g_savedFloatSizes[*id] = size;
+    }
+
+    std::optional<Vector2D> getPreTileFloatSize(const SP<Layout::ITarget>& target) {
+        if (auto id = stableIdForTarget(target)) {
+            auto it = g_savedFloatSizes.find(*id);
+            if (it != g_savedFloatSizes.end())
+                return it->second;
+        }
+        return std::nullopt;
+    }
+
+    void forgetPreTileFloatSize(uint64_t stableID) {
+        g_savedFloatSizes.erase(stableID);
+    }
 
     void requestZoneForTarget(const SP<Layout::ITarget>& target, int zoneIdx) {
         if (!target)
@@ -195,6 +224,16 @@ namespace EdgeTile {
             return;
 
         pruneExpired();
+
+        // If a floating window was toggled to tiled (not via draggingTiled), preserve its pre-tiling float size
+        const auto& dc = g_layoutManager->dragController();
+        if (!dc || !dc->draggingTiled()) {
+            if (!getPreTileFloatSize(target).has_value()) {
+                const Vector2D last = target->lastFloatingSize();
+                if (last.x > 80.0 && last.y > 80.0)
+                    savePreTileFloatSize(target, last);
+            }
+        }
 
         int  zoneIdx = -1;
         auto reqIt   = g_requestedZones.find(target.get());

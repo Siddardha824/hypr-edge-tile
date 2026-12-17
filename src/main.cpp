@@ -9,6 +9,7 @@
 #include <src/layout/algorithm/Algorithm.hpp>
 #include <src/layout/algorithm/TiledAlgorithm.hpp>
 #include <src/layout/space/Space.hpp>
+#include <src/layout/supplementary/WorkspaceAlgoMatcher.hpp>
 #include <src/managers/input/InputManager.hpp>
 #include <src/output/Monitor.hpp>
 #include <src/plugins/PluginAPI.hpp>
@@ -166,18 +167,52 @@ namespace {
     }
 
     CBox computeFloatBoxGlobal(const PHLMONITOR& mon, const SP<Layout::ITarget>& target) {
-        const CBox  wa       = mon->logicalBoxMinusReserved();
-        const auto& tc       = EdgeTile::config().edges.tiled_drag.top_center_float;
-        const Vector2D last  = target->lastFloatingSize();
-        const double   defW  = wa.w * std::clamp(tc.float_w_pct, 0.20, 0.95);
-        const double   defH  = wa.h * std::clamp(tc.float_h_pct, 0.20, 0.95);
-        double         w     = (last.x > 100.0 && last.x < wa.w * 0.95) ? last.x : defW;
-        double         h     = (last.y > 100.0 && last.y < wa.h * 0.95) ? last.y : defH;
-        w                    = std::clamp(w, 200.0, wa.w - 32.0);
-        h                    = std::clamp(h, 150.0, wa.h - 32.0);
-        const double x       = wa.x + (wa.w - w) * 0.5;
-        const double y       = wa.y + std::max(8.0, EdgeTile::config().edges.threshold_px);
+        const CBox   wa   = mon->logicalBoxMinusReserved();
+        const auto&  tc   = EdgeTile::config().edges.tiled_drag.top_center_float;
+        const double defW = wa.w * std::clamp(tc.float_w_pct, 0.20, 0.95);
+        const double defH = wa.h * std::clamp(tc.float_h_pct, 0.20, 0.95);
+
+        double w = defW;
+        double h = defH;
+        if (auto saved = EdgeTile::getPreTileFloatSize(target)) {
+            w = saved->x;
+            h = saved->y;
+        }
+
+        w              = std::clamp(w, 200.0, wa.w - 32.0);
+        h              = std::clamp(h, 150.0, wa.h - 32.0);
+        const double x = wa.x + (wa.w - w) * 0.5;
+        const double y = wa.y + std::max(8.0, EdgeTile::config().edges.threshold_px);
         return {x, y, w, h};
+    }
+
+    void activateEdgeTileLayoutNow() {
+        static bool s_activating = false;
+        if (s_activating)
+            return;
+        s_activating = true;
+
+        if (EdgeTile::config().auto_activate_layout)
+            HyprlandAPI::invokeHyprctlCommand("keyword", "general:layout edgetile");
+
+        if (const auto& am = Layout::Supplementary::algoMatcher())
+            am->updateWorkspaceLayouts();
+
+        EdgeTile::recalculateAllEdgeTileAlgos();
+        for (const auto& m : State::monitorState()->monitors()) {
+            if (m)
+                g_layoutManager->recalculateMonitor(m);
+        }
+        s_activating = false;
+    }
+
+    void activateEdgeTileLayoutIdle(void* /*data*/) {
+        activateEdgeTileLayoutNow();
+    }
+
+    void scheduleActivateEdgeTileLayout() {
+        if (g_pCompositor && g_pCompositor->m_wlEventLoop)
+            wl_event_loop_add_idle(g_pCompositor->m_wlEventLoop, activateEdgeTileLayoutIdle, nullptr);
     }
 
     CBox previewBoxLocal(const PHLMONITOR& mon, const SResolvedDrop& drop, const CBox& floatGlobalBox) {
@@ -238,8 +273,11 @@ namespace {
         if (drop.kind == eDropKind::FLOAT_TOP_CENTER) {
             if (!target->floating())
                 g_layoutManager->changeFloatingMode(target);
-            if (target->floating())
+            if (target->floating()) {
+                target->rememberFloatingSize(fbox.size());
                 g_layoutManager->setTargetGeom(fbox, target);
+                EdgeTile::savePreTileFloatSize(target, fbox.size());
+            }
             return;
         }
 
@@ -278,6 +316,9 @@ namespace {
             return;
 
         g_state.target = target;
+
+        if (!dc->draggingTiled() && target->floating())
+            EdgeTile::savePreTileFloatSize(target, target->position().size());
 
         const Vector2D pos = g_pInputManager->getMouseCoordsInternal();
         const auto     mon = monitorAtCursor(pos);
@@ -346,17 +387,19 @@ namespace {
     IPC::Socket1::SResponse handleIpcCommand(const IPC::Socket1::SRequest& req) {
         if (req.command.find("reload") != std::string::npos) {
             const bool ok = EdgeTile::loadConfig();
-            EdgeTile::recalculateAllEdgeTileAlgos();
-            for (const auto& m : State::monitorState()->monitors()) {
-                if (m)
-                    g_layoutManager->recalculateMonitor(m);
-            }
+            activateEdgeTileLayoutNow();
             return ok ? "ok" : "error: failed to load config";
         }
+        if (req.command.find("activate") != std::string::npos) {
+            EdgeTile::config().auto_activate_layout = true;
+            activateEdgeTileLayoutNow();
+            return "ok";
+        }
         if (req.command.find("status") != std::string::npos)
-            return "active_layout=" + EdgeTile::config().active_layout + " config=" + EdgeTile::configFilePath().string();
+            return "active_layout=" + EdgeTile::config().active_layout + " auto_activate=" + (EdgeTile::config().auto_activate_layout ? "true" : "false") +
+                   " config=" + EdgeTile::configFilePath().string();
 
-        return "usage: hyprctl edgetile [reload|status]";
+        return "usage: hyprctl edgetile [reload|activate|status]";
     }
 
 } // namespace
@@ -378,6 +421,14 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     g_listeners.push_back(dc->m_events.motion.listen([]() { onDragMotion(); }));
     g_listeners.push_back(dc->m_events.ended.listen([]() { onDragEnded(); }));
     g_listeners.push_back(Event::bus()->m_events.render.stage.listen([](const Event::SRenderStageEvent& ev) { onRenderStage(ev); }));
+    g_listeners.push_back(Event::bus()->m_events.window.destroy.listen([](PHLWINDOWREF winRef) {
+        if (auto w = winRef.lock())
+            EdgeTile::forgetPreTileFloatSize(w->metadata().stableID());
+    }));
+    g_listeners.push_back(Event::bus()->m_events.config.reloaded.listen([]() {
+        if (EdgeTile::config().auto_activate_layout)
+            scheduleActivateEdgeTileLayout();
+    }));
 
     g_ipcCmd = HyprlandAPI::registerHyprCtlCommand(PHANDLE, IPC::Socket1::SCommand{
                                                                 .name    = "edgetile",
@@ -385,7 +436,9 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
                                                                 .handler = handleIpcCommand,
                                                             });
 
-    return {"edge-tile", "Zone-aware edgetile layout + edge drag-to-tile & top-center float", "bsr", "0.3.0"};
+    scheduleActivateEdgeTileLayout();
+
+    return {"edge-tile", "Zone-aware edgetile layout + edge drag-to-tile & top-center float", "bsr", "0.3.1"};
 }
 
 APICALL EXPORT void PLUGIN_EXIT() {

@@ -86,7 +86,8 @@ namespace EdgeTile {
     };
 
     struct SPluginConfig {
-        std::string                          active_layout = "2-Column Split";
+        bool                                 auto_activate_layout = true;
+        std::string                          active_layout        = "2-Column Split";
         std::map<std::string, SLayoutPreset> layouts;
         SEdgeSettings                        edges;
         SPreviewSettings                     preview;
