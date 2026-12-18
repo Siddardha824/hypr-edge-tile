@@ -2,6 +2,9 @@
 #include "config.hpp"
 
 #include <src/Compositor.hpp>
+#include <src/config/ConfigManager.hpp>
+#include <src/config/shared/complex/ComplexDataTypes.hpp>
+#include <src/config/shared/workspace/WorkspaceRuleManager.hpp>
 #include <src/desktop/state/FocusState.hpp>
 #include <src/desktop/view/window/Window.hpp>
 #include <src/layout/algorithm/Algorithm.hpp>
@@ -47,6 +50,50 @@ namespace EdgeTile {
                 return win->metadata().stableID();
             return std::nullopt;
         }
+
+        struct SGapPair {
+            Config::CCssGapData gapsIn;
+            Config::CCssGapData gapsOut;
+        };
+
+        Config::CCssGapData readHyprGapOption(const std::string& name) {
+            if (!Config::mgr())
+                return Config::CCssGapData(0.0);
+
+            const auto reply = Config::mgr()->getConfigValue(name);
+            if (!reply.dataptr || !*reply.dataptr)
+                return Config::CCssGapData(0.0);
+
+            const auto* complex = *reinterpret_cast<Config::IComplexConfigValue* const*>(reply.dataptr);
+            if (const auto* gap = dynamic_cast<const Config::CCssGapData*>(complex))
+                return *gap;
+
+            return Config::CCssGapData(0.0);
+        }
+
+        SGapPair resolveEffectiveGaps(const PHLWORKSPACE& ws) {
+            const auto& preset = activePreset();
+            if (!config().use_hyprland_gaps) {
+                const double g = static_cast<double>(std::max(0, preset.gap));
+                return {Config::CCssGapData(g * 0.5), Config::CCssGapData(g)};
+            }
+
+            SGapPair out{
+                readHyprGapOption("general:gaps_in"),
+                readHyprGapOption("general:gaps_out"),
+            };
+
+            if (ws && Config::workspaceRuleMgr()) {
+                if (auto rule = Config::workspaceRuleMgr()->getWorkspaceRuleFor(ws)) {
+                    if (rule->m_gapsIn.has_value())
+                        out.gapsIn = *rule->m_gapsIn;
+                    if (rule->m_gapsOut.has_value())
+                        out.gapsOut = *rule->m_gapsOut;
+                }
+            }
+
+            return out;
+        }
     } // namespace
 
     void savePreTileFloatSize(const SP<Layout::ITarget>& target, const Vector2D& size) {
@@ -82,23 +129,23 @@ namespace EdgeTile {
         }
     }
 
-    CBox computeZoneBoxForWorkArea(int zoneIdx, const CBox& workArea) {
+    CBox computeZoneBoxForWorkArea(int zoneIdx, const CBox& workArea, PHLWORKSPACE workspace) {
         const auto& preset = activePreset();
         const int   n      = static_cast<int>(preset.zones.size());
         if (n == 0)
             return workArea;
 
-        const auto& z   = preset.zones[clampZoneIndex(zoneIdx, n)];
-        const double g  = static_cast<double>(std::max(0, preset.gap));
-        const double x  = workArea.x + z.x * workArea.w;
-        const double y  = workArea.y + z.y * workArea.h;
-        const double w  = z.w * workArea.w;
-        const double h  = z.h * workArea.h;
+        const auto& z    = preset.zones[clampZoneIndex(zoneIdx, n)];
+        const auto  gaps = resolveEffectiveGaps(workspace);
+        const double x   = workArea.x + z.x * workArea.w;
+        const double y   = workArea.y + z.y * workArea.h;
+        const double w   = z.w * workArea.w;
+        const double h   = z.h * workArea.h;
 
-        const double insetL = (z.x <= 0.001) ? g : g * 0.5;
-        const double insetT = (z.y <= 0.001) ? g : g * 0.5;
-        const double insetR = (z.x + z.w >= 0.999) ? g : g * 0.5;
-        const double insetB = (z.y + z.h >= 0.999) ? g : g * 0.5;
+        const double insetL = std::max(0.0, (z.x <= 0.001) ? gaps.gapsOut.m_left : gaps.gapsIn.m_left);
+        const double insetT = std::max(0.0, (z.y <= 0.001) ? gaps.gapsOut.m_top : gaps.gapsIn.m_top);
+        const double insetR = std::max(0.0, (z.x + z.w >= 0.999) ? gaps.gapsOut.m_right : gaps.gapsIn.m_right);
+        const double insetB = std::max(0.0, (z.y + z.h >= 0.999) ? gaps.gapsOut.m_bottom : gaps.gapsIn.m_bottom);
 
         return {
             x + insetL,
@@ -192,7 +239,9 @@ namespace EdgeTile {
     }
 
     CBox CEdgeTileAlgorithm::zoneBoxGlobal(int zoneIdx, const CBox& workArea) const {
-        return computeZoneBoxForWorkArea(zoneIdx, workArea);
+        const auto parent = m_parent.lock();
+        const auto space  = parent ? parent->space() : nullptr;
+        return computeZoneBoxForWorkArea(zoneIdx, workArea, space ? space->workspace() : nullptr);
     }
 
     void CEdgeTileAlgorithm::newTarget(SP<Layout::ITarget> target) {
@@ -339,7 +388,9 @@ namespace EdgeTile {
             byZone[m_entries[i].zoneIdx].push_back(i);
         }
 
-        const double gap        = static_cast<double>(std::max(0, preset.gap));
+        const auto   gaps       = resolveEffectiveGaps(space->workspace());
+        const double stackGapH  = std::max(0.0, gaps.gapsIn.m_left + gaps.gapsIn.m_right);
+        const double stackGapV  = std::max(0.0, gaps.gapsIn.m_top + gaps.gapsIn.m_bottom);
         const bool   horizontal = (preset.stack_direction == "horizontal");
 
         for (int z = 0; z < n; ++z) {
@@ -358,12 +409,12 @@ namespace EdgeTile {
                 CBox box = zbox;
                 if (count > 1) {
                     if (horizontal) {
-                        const double cellW = (zbox.w - gap * static_cast<double>(count - 1)) / static_cast<double>(count);
-                        box.x              = zbox.x + static_cast<double>(k) * (cellW + gap);
+                        const double cellW = (zbox.w - stackGapH * static_cast<double>(count - 1)) / static_cast<double>(count);
+                        box.x              = zbox.x + static_cast<double>(k) * (cellW + stackGapH);
                         box.w              = std::max(40.0, cellW);
                     } else {
-                        const double cellH = (zbox.h - gap * static_cast<double>(count - 1)) / static_cast<double>(count);
-                        box.y              = zbox.y + static_cast<double>(k) * (cellH + gap);
+                        const double cellH = (zbox.h - stackGapV * static_cast<double>(count - 1)) / static_cast<double>(count);
+                        box.y              = zbox.y + static_cast<double>(k) * (cellH + stackGapV);
                         box.h              = std::max(40.0, cellH);
                     }
                 }

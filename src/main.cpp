@@ -233,7 +233,7 @@ namespace {
         if (drop.kind == eDropKind::MAXIMIZE)
             return {lx + pad, ly + pad, std::max(40.0, wa.w - pad * 2.0), std::max(40.0, wa.h - pad * 2.0)};
 
-        const CBox zGlobal = EdgeTile::computeZoneBoxForWorkArea(drop.zoneIdx, wa);
+        const CBox zGlobal = EdgeTile::computeZoneBoxForWorkArea(drop.zoneIdx, wa, mon->m_activeWorkspace);
         return {zGlobal.x - mon->m_position.x, zGlobal.y - mon->m_position.y, zGlobal.w, zGlobal.h};
     }
 
@@ -428,6 +428,11 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     g_listeners.push_back(Event::bus()->m_events.config.reloaded.listen([]() {
         if (EdgeTile::config().auto_activate_layout)
             scheduleActivateEdgeTileLayout();
+        else
+            EdgeTile::recalculateAllEdgeTileAlgos();
+    }));
+    g_listeners.push_back(Event::bus()->m_events.config.props_refreshed.listen([](const bool) {
+        EdgeTile::recalculateAllEdgeTileAlgos();
     }));
 
     g_ipcCmd = HyprlandAPI::registerHyprCtlCommand(PHANDLE, IPC::Socket1::SCommand{

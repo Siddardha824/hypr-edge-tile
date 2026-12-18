@@ -87,6 +87,7 @@ namespace EdgeTile {
 
     struct SPluginConfig {
         bool                                 auto_activate_layout = true;
+        bool                                 use_hyprland_gaps    = true;
         std::string                          active_layout        = "2-Column Split";
         std::map<std::string, SLayoutPreset> layouts;
         SEdgeSettings                        edges;

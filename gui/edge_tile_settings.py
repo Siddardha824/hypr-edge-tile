@@ -74,6 +74,7 @@ def config_path() -> Path:
 def default_config() -> dict[str, Any]:
     return {
         "auto_activate_layout": True,
+        "use_hyprland_gaps": True,
         "active_layout": "2-Column Split",
         "layouts": {
             "2-Column Split": {
@@ -686,6 +687,8 @@ class EdgeTileSettingsWindow(QMainWindow):
         right = QVBoxLayout()
         layout_grp = QGroupBox("Layout Options")
         lform = QFormLayout(layout_grp)
+        self.use_hl_gaps_chk = QCheckBox("Use Hyprland gaps (gaps_in / gaps_out)")
+        self.use_hl_gaps_chk.stateChanged.connect(self._on_layout_opts_changed)
         self.gap_spin = QSpinBox()
         self.gap_spin.setRange(0, 64)
         self.gap_spin.valueChanged.connect(self._on_layout_opts_changed)
@@ -694,7 +697,8 @@ class EdgeTileSettingsWindow(QMainWindow):
         self.stack_combo.currentTextChanged.connect(self._on_layout_opts_changed)
         self.auto_activate_chk = QCheckBox("Auto-activate edgetile on load/reload")
         self.auto_activate_chk.stateChanged.connect(self._on_layout_opts_changed)
-        lform.addRow("Zone Gap (px):", self.gap_spin)
+        lform.addRow(self.use_hl_gaps_chk)
+        lform.addRow("Custom Zone Gap (px):", self.gap_spin)
         lform.addRow("Multi-Window Stack:", self.stack_combo)
         lform.addRow(self.auto_activate_chk)
         right.addWidget(layout_grp)
@@ -920,7 +924,11 @@ class EdgeTileSettingsWindow(QMainWindow):
                 self.preset_combo.setCurrentIndex(idx)
 
             cur = self._current_layout_dict()
+            use_hl_gaps = bool(self.cfg.get("use_hyprland_gaps", True))
             self.auto_activate_chk.setChecked(bool(self.cfg.get("auto_activate_layout", True)))
+            self.use_hl_gaps_chk.setChecked(use_hl_gaps)
+            self.gap_spin.setEnabled(not use_hl_gaps)
+            self.gap_spin.setToolTip("Following Hyprland general:gaps_in / gaps_out" if use_hl_gaps else "Custom per-preset gap in pixels")
             self.gap_spin.setValue(int(cur.get("gap", 8)))
             self.stack_combo.setCurrentText(cur.get("stack_direction", "vertical"))
             self.layout_canvas.set_layout_data(cur["zones"], int(cur.get("gap", 8)))
@@ -985,6 +993,10 @@ class EdgeTileSettingsWindow(QMainWindow):
         if self._loading_ui:
             return
         self.cfg["auto_activate_layout"] = self.auto_activate_chk.isChecked()
+        use_hl_gaps = self.use_hl_gaps_chk.isChecked()
+        self.cfg["use_hyprland_gaps"] = use_hl_gaps
+        self.gap_spin.setEnabled(not use_hl_gaps)
+        self.gap_spin.setToolTip("Following Hyprland general:gaps_in / gaps_out" if use_hl_gaps else "Custom per-preset gap in pixels")
         cur = self._current_layout_dict()
         cur["gap"] = self.gap_spin.value()
         cur["stack_direction"] = self.stack_combo.currentText()

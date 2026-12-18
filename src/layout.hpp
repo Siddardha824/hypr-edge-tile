@@ -51,7 +51,7 @@ namespace EdgeTile {
 
     void                    requestZoneForTarget(const SP<Layout::ITarget>& target, int zoneIdx);
     void                    recalculateAllEdgeTileAlgos();
-    CBox                    computeZoneBoxForWorkArea(int zoneIdx, const CBox& workArea);
+    CBox                    computeZoneBoxForWorkArea(int zoneIdx, const CBox& workArea, PHLWORKSPACE workspace = nullptr);
     void                    savePreTileFloatSize(const SP<Layout::ITarget>& target, const Vector2D& size);
     std::optional<Vector2D> getPreTileFloatSize(const SP<Layout::ITarget>& target);
     void                    forgetPreTileFloatSize(uint64_t stableID);
